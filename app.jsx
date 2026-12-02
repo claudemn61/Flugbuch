@@ -226,12 +226,13 @@ const GLIDER_VARIANTS_RESERVE = [
 const DEFAULT_GLIDER_VARIANT = "v3";
 
 // Single source of truth for the version number shown next to the title.
-const APP_VERSION = "6.19.13";
+const APP_VERSION = "6.19.14";
 
 // Chronological changelog, newest first, matching what's actually been
 // built and shipped in this app over the course of development. Kept here
 // so the in-app "Log Files" folder can show it without needing any backend.
 const VERSION_LOG = [
+  { v: "6.19.14", note: "Flugliste ▸ ➕ Neuer Flug: die Nachfrage fragte bisher nur \"IGC importieren oder ohne IGC anlegen\". Jetzt optional je eine IGC- und/oder eine GPX-Datei (Hike) wählbar, alle vier Kombinationen möglich — der \"✈️ Anlegen\"-Knopf zeigt den gewählten Zustand. Mit IGC: Name = IGC-Dateiname (falls frei, sonst nächste Nummer), Datum/Daten aus der IGC übernommen. Mit GPX ohne IGC: Datum aus dem ersten GPX-Zeitstempel, falls vorhanden. GPX ohne lesbare Trackpunkte legt den Flug trotzdem an, mit Hinweis." },
   { v: "6.19.13", note: "Einstellungen ▸ Dateien: ein Tipp öffnete bisher nur ein Badge mit einem zweiten, identisch beschrifteten Button darin, der erst den eigentlichen Datei-Browser öffnete. Jetzt wie \"❓ Hilfe\" ein Direktaufruf — ein Tipp öffnet sofort den Datei-Browser." },
   { v: "6.19.12", note: "Einstellungen: Dateien (Ordner/jpg/pdf aus v6.19.10) sind jetzt ein eigenes Badge \"📎 Dateien\" statt unter Notizen verschachtelt zu sein — inhaltlich unabhängig von den freien Textnotizen. Bereits angelegte Ordner/Dateien bleiben erhalten (gleicher Speicherort, nur an anderer Stelle in der Oberfläche)." },
   { v: "6.19.11", note: "Bugfix (v6.19.10): Einstellungen ▸ Notizen aufklappen löste einen Skriptfehler aus (dunkler Bildschirm) — der neue 📎 Dateien-Button nutzte useRef ungeschützt, app.jsx destrukturiert aber nur useState/useEffect direkt aus React (gleiches Bugmuster schon einmal in v1.19, damals in statistik.jsx). Auf React.useRef umgestellt." },

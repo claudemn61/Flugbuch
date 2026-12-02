@@ -6752,10 +6752,19 @@ function FlugbuchApp() {
   const [pdfResult, setPdfResult] = useState(null);
   const [pendingDups, setPendingDups] = useState([]);
   const [dupWarning, setDupWarning] = useState(null);
-  // Nachfrage beim ➕-Antippen: IGC importieren oder Flug ohne IGC anlegen —
-  // beide Wege bleiben danach in der Flugliste statt ins Flugdetail zu
-  // springen (siehe addNewFlight, das dafür nicht mehr selbst navigiert).
+  // Nachfrage beim ➕-Antippen: optional eine IGC- und/oder eine GPX-Datei
+  // wählen, alle vier Kombinationen möglich (weder noch/nur IGC/nur GPX/
+  // beide) — alle Wege bleiben danach in der Flugliste statt ins
+  // Flugdetail zu springen (siehe addNewFlight, das dafür nicht mehr
+  // selbst navigiert). addChoiceIgc/addChoiceGpx halten die bereits
+  // gewählte Datei ({file, name}), nicht schon deren geparsten Inhalt —
+  // das Parsen passiert erst beim tatsächlichen Anlegen (confirmAddFlight).
   const [showAddChoice, setShowAddChoice] = useState(false);
+  const [addChoiceIgc, setAddChoiceIgc] = useState(null); // {file, name} | null
+  const [addChoiceGpx, setAddChoiceGpx] = useState(null); // {file, name} | null
+  const [addChoiceBusy, setAddChoiceBusy] = useState(false);
+  const addIgcFileRef = useRef(null);
+  const addGpxFileRef = useRef(null);
   // Queue of IGC files that matched no flight by filename, but matched
   // MULTIPLE existing (track-less) flights by date — resolved one at a
   // time via a picker rather than guessing which flight each belongs to.
@@ -7609,7 +7618,13 @@ function FlugbuchApp() {
     }
   }, []);
 
-  const addNewFlight = useCallback(async () => {
+  // forcedName: optionaler Name statt der nächsten freien Nummer (z.B. der
+  // IGC-Dateiname beim Anlegen mit IGC über showAddChoice) — die laufende
+  // Nummer wird trotzdem berechnet, dient dann nur noch der Sortier-
+  // Einordnung (sortiert nach der ersten Ziffernfolge im Namen). Gibt den
+  // neu angelegten Flug zurück, damit showAddChoice ihn direkt an
+  // attachIgcToFlight/attachGpxToFlight weiterreichen kann.
+  const addNewFlight = useCallback(async (forcedName) => {
     // Next sequential number = max existing numeric name + 1
     const maxNr = flights.reduce((m,f)=>{
       const n = parseInt((f.name||"").match(/\d+/)?.[0]||"0",10);
@@ -7622,7 +7637,7 @@ function FlugbuchApp() {
     const yyyy = String(now.getFullYear());
     const newFlight = {
       id: `manual_${newNr}_${Date.now()}`,
-      name: String(newNr),
+      name: forcedName || String(newNr),
       pdfOnly: false,
       date: `${dd}.${mm}.${yyyy}`,
       rawDate: `${dd}.${mm}.${yyyy}`,
@@ -7638,6 +7653,7 @@ function FlugbuchApp() {
     await saveFlight(newFlight);
     setFlights(prev => [newFlight, ...prev].sort((a,b)=>
       (parseInt((b.name||"").match(/\d+/)?.[0]||"0",10)) - (parseInt((a.name||"").match(/\d+/)?.[0]||"0",10))));
+    return newFlight;
   }, [flights, saveFlight]);
 
   const handleSaveFields = useCallback(async (defs) => {
@@ -7922,6 +7938,7 @@ function FlugbuchApp() {
     await saveFlight(updated);
     setFlights(prev=>prev.map(f=>f.id===updated.id?updated:f));
     if (selected?.id===updated.id) setSelected(updated);
+    return updated;
   }, [selected, saveFlight, flights]);
 
   const processIGCFiles = useCallback(async (igcFiles) => {
@@ -8015,7 +8032,84 @@ function FlugbuchApp() {
     await saveFlight(updated);
     setFlights(prev=>prev.map(f=>f.id===updated.id?updated:f));
     if (selected?.id===updated.id) setSelected(updated);
+    return updated;
   }, [selected, saveFlight]);
+
+  // Bestätigung der ➕-Nachfrage (showAddChoice): legt den Flug mit der
+  // gewählten Kombination aus optionaler IGC- und optionaler GPX-Datei an.
+  // Reihenfolge wichtig: zuerst addNewFlight (leerer Flug mit passendem
+  // Namen), dann — falls IGC gewählt — dessen echtes Datum übernehmen
+  // (addNewFlight setzt sonst "heute"), erst danach attachIgcToFlight/
+  // attachGpxToFlight, und zwar jeweils mit dem von der vorherigen
+  // Funktion zurückgegebenen (bereits angereicherten) Flug-Objekt als
+  // Basis — sonst würde z.B. attachGpxToFlight mit dem alten, noch
+  // IGC-losen Stand als "existing" die gerade von attachIgcToFlight
+  // gespeicherten Felder wieder überschreiben.
+  const confirmAddFlight = useCallback(async () => {
+    setAddChoiceBusy(true);
+    try {
+      let igcParsed = null;
+      if (addChoiceIgc) {
+        try {
+          const text = await addChoiceIgc.file.text();
+          const { track, date, pilot, glider, passagier, tzOffsetHours } = parseIGC(text);
+          const igcData = analyzeIGC(track, tzOffsetHours, date);
+          igcParsed = { track, date, pilot, glider, passagier, igcData, baseName: addChoiceIgc.file.name.replace(/\.igc$/i, "") };
+        } catch (e) { console.error("Neuer Flug: IGC konnte nicht gelesen werden:", e); }
+      }
+      let gpxParsed = null;
+      if (addChoiceGpx) {
+        try {
+          const text = await addChoiceGpx.file.text();
+          const { points, name } = parseGpxTrack(text);
+          let dateStr = null;
+          const rawFirstTime = text.match(/<trkpt[^>]*>[\s\S]*?<time>([^<]+)<\/time>/i);
+          if (rawFirstTime) {
+            const d = new Date(rawFirstTime[1]);
+            if (!isNaN(d.getTime())) dateStr = `${String(d.getUTCDate()).padStart(2,"0")}.${String(d.getUTCMonth()+1).padStart(2,"0")}.${d.getUTCFullYear()}`;
+          }
+          gpxParsed = { points, name, dateStr };
+        } catch (e) { console.error("Neuer Flug: GPX konnte nicht gelesen werden:", e); }
+      }
+
+      // Name = IGC-Dateiname, falls noch nicht vergeben, sonst nächste
+      // freie Nummer (addNewFlight übernimmt das ohne forcedName).
+      const nameTaken = igcParsed && flights.some(f => f.name === igcParsed.baseName);
+      const forcedName = igcParsed && !nameTaken ? igcParsed.baseName : null;
+      let newFlight = await addNewFlight(forcedName);
+
+      // Datum: mit IGC immer dessen eigenes Datum (addNewFlight setzt
+      // sonst "heute"); ohne IGC aber mit GPX das Datum aus deren erstem
+      // Zeitstempel, falls vorhanden.
+      const dateStr = igcParsed ? igcParsed.date : (gpxParsed?.dateStr || null);
+      if (dateStr) {
+        const parts = dateStr.split(".");
+        if (parts.length === 3) {
+          newFlight = { ...newFlight, date: dateStr, rawDate: dateStr, year: parts[2], month: parts[1] };
+          await saveFlight(newFlight);
+          setFlights(prev => prev.map(f => f.id === newFlight.id ? newFlight : f));
+        }
+      }
+
+      if (igcParsed) {
+        newFlight = (await attachIgcToFlight(newFlight, igcParsed.track, igcParsed.date, igcParsed.pilot, igcParsed.glider, igcParsed.passagier, igcParsed.igcData)) || newFlight;
+      }
+
+      if (gpxParsed) {
+        if (gpxParsed.points.length) {
+          newFlight = (await attachGpxToFlight(newFlight, gpxParsed.points, gpxParsed.name)) || newFlight;
+        } else {
+          setGpxResult({ attached: 0, total: 1, deferred: 0, noMatch: [addChoiceGpx.file.name + " (keine lesbaren Trackpunkte)"] });
+          setTimeout(() => setGpxResult(null), 6000);
+        }
+      }
+    } finally {
+      setAddChoiceBusy(false);
+      setShowAddChoice(false);
+      setAddChoiceIgc(null);
+      setAddChoiceGpx(null);
+    }
+  }, [addChoiceIgc, addChoiceGpx, flights, addNewFlight, attachIgcToFlight, attachGpxToFlight, saveFlight]);
 
   const processGpxFiles = useCallback(async (gpxFiles) => {
     setImportingGpx(true);
@@ -8929,21 +9023,43 @@ function FlugbuchApp() {
         </div>
       )}
 
-      {/* Nachfrage nach ➕: IGC importieren oder Flug ohne IGC anlegen —
-          beide bleiben danach in der Flugliste. */}
+      {/* Nachfrage nach ➕: optional eine IGC- und/oder eine GPX-Datei
+          wählen — alle vier Kombinationen möglich (weder noch/nur IGC/nur
+          GPX/beide), bleibt danach in der Flugliste (siehe
+          confirmAddFlight). */}
       {showAddChoice && (
         <div style={{margin:"10px 16px 0",background:"rgba(74,222,128,0.08)",border:"1px solid rgba(74,222,128,0.25)",borderRadius:12,padding:"12px 14px"}}>
-          <div style={{fontSize:13,color:"#e8f4fd",marginBottom:8}}>Neuer Flug: IGC-Datei importieren oder ohne IGC anlegen?</div>
-          <div style={{display:"flex",gap:8}}>
-            <button onClick={()=>{ setShowAddChoice(false); fileRef.current?.click(); }}
-              style={{flex:1,background:"rgba(255,255,255,0.06)",border:"1px solid rgba(255,255,255,0.12)",borderRadius:10,padding:"8px",color:"rgba(232,244,253,0.85)",fontSize:12,cursor:"pointer"}}>📥 IGC importieren</button>
-            <button onClick={()=>{ setShowAddChoice(false); addNewFlight(); }}
-              style={{flex:1,background:"rgba(74,222,128,0.2)",border:"1px solid rgba(74,222,128,0.4)",borderRadius:10,padding:"8px",color:"#4ade80",fontSize:12,cursor:"pointer"}}>✈️ Ohne IGC anlegen</button>
+          <div style={{fontSize:13,color:"#e8f4fd",marginBottom:8}}>Neuer Flug: optional IGC und/oder GPX (Hike) wählen.</div>
+          <div style={{display:"flex",gap:8,marginBottom:8}}>
+            <button onClick={()=>addIgcFileRef.current?.click()}
+              style={{flex:1,minWidth:0,display:"flex",alignItems:"center",justifyContent:"center",gap:6,background:addChoiceIgc?"rgba(74,222,128,0.15)":"rgba(255,255,255,0.06)",border:`1px solid ${addChoiceIgc?"rgba(74,222,128,0.4)":"rgba(255,255,255,0.12)"}`,borderRadius:10,padding:"8px",color:addChoiceIgc?"#4ade80":"rgba(232,244,253,0.85)",fontSize:12,cursor:"pointer"}}>
+              <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{addChoiceIgc ? `✓ ${addChoiceIgc.name}` : "📥 IGC wählen"}</span>
+              {addChoiceIgc && (
+                <span onClick={e=>{ e.stopPropagation(); setAddChoiceIgc(null); }}
+                  style={{flexShrink:0,color:"rgba(74,222,128,0.6)",fontWeight:700}}>✕</span>
+              )}
+            </button>
+            <button onClick={()=>addGpxFileRef.current?.click()}
+              style={{flex:1,minWidth:0,display:"flex",alignItems:"center",justifyContent:"center",gap:6,background:addChoiceGpx?"rgba(74,222,128,0.15)":"rgba(255,255,255,0.06)",border:`1px solid ${addChoiceGpx?"rgba(74,222,128,0.4)":"rgba(255,255,255,0.12)"}`,borderRadius:10,padding:"8px",color:addChoiceGpx?"#4ade80":"rgba(232,244,253,0.85)",fontSize:12,cursor:"pointer"}}>
+              <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{addChoiceGpx ? `✓ ${addChoiceGpx.name}` : "🥾 GPX wählen"}</span>
+              {addChoiceGpx && (
+                <span onClick={e=>{ e.stopPropagation(); setAddChoiceGpx(null); }}
+                  style={{flexShrink:0,color:"rgba(74,222,128,0.6)",fontWeight:700}}>✕</span>
+              )}
+            </button>
           </div>
-          <button onClick={()=>setShowAddChoice(false)}
-            style={{marginTop:6,background:"none",border:"none",color:"rgba(232,244,253,0.4)",fontSize:11,cursor:"pointer",padding:0}}>Abbrechen</button>
+          <button onClick={confirmAddFlight} disabled={addChoiceBusy}
+            style={{width:"100%",background:"rgba(74,222,128,0.2)",border:"1px solid rgba(74,222,128,0.4)",borderRadius:10,padding:"8px",color:"#4ade80",fontSize:12,fontWeight:700,cursor:addChoiceBusy?"default":"pointer",opacity:addChoiceBusy?0.6:1}}>
+            {addChoiceBusy ? "⏳ Lege an…" : `✈️ Anlegen (${addChoiceIgc && addChoiceGpx ? "mit IGC + GPX" : addChoiceIgc ? "mit IGC" : addChoiceGpx ? "mit GPX" : "ohne IGC/GPX"})`}
+          </button>
+          <button onClick={()=>{ setShowAddChoice(false); setAddChoiceIgc(null); setAddChoiceGpx(null); }} disabled={addChoiceBusy}
+            style={{marginTop:6,background:"none",border:"none",color:"rgba(232,244,253,0.4)",fontSize:11,cursor:addChoiceBusy?"default":"pointer",padding:0}}>Abbrechen</button>
         </div>
       )}
+      <input ref={addIgcFileRef} type="file" accept=".igc" style={{display:"none"}}
+        onChange={e=>{ const f=e.target.files[0]; if (f) setAddChoiceIgc({file:f, name:f.name}); e.target.value=""; }} />
+      <input ref={addGpxFileRef} type="file" accept=".gpx" style={{display:"none"}}
+        onChange={e=>{ const f=e.target.files[0]; if (f) setAddChoiceGpx({file:f, name:f.name}); e.target.value=""; }} />
 
       {/* Dup warning */}
       {dupWarning&&(
