@@ -6598,7 +6598,14 @@ function DateAmbiguousResolver({ item, onAssign, onCreateNew, onClose, descripti
 
 // Shown when a Hike-GPX file has no readable timestamp, so date-matching
 // isn't possible — lets the person type the flight's own number instead.
-function GpxManualMatchResolver({ item, flights, onAssign, onSkip }) {
+// item.date ist gesetzt, wenn die GPX zwar einen lesbaren Zeitstempel
+// hatte, aber kein Flug an diesem Datum existiert (vorher wurde dieser
+// Fall nur in der Sammelmeldung als "nicht zugeordnet" gemeldet und die
+// Route ging verloren) — item.date bleibt leer beim ursprünglichen Fall
+// ohne jeden Zeitstempel. In beiden Fällen zusätzlich zur manuellen
+// Flugnummer-Zuordnung die Option, direkt einen neuen Flug damit
+// anzulegen (übernimmt item.date als Flugdatum, falls vorhanden).
+function GpxManualMatchResolver({ item, flights, onAssign, onCreateNew, onSkip }) {
   const [nr, setNr] = useState("");
   const match = flights.find(f => (f.name||"").replace(/\D/g,"") === nr.trim());
   return (
@@ -6607,7 +6614,9 @@ function GpxManualMatchResolver({ item, flights, onAssign, onSkip }) {
         style={{background:"#0a1628",borderRadius:16,padding:"18px 16px",maxWidth:340,width:"100%",border:"1px solid rgba(255,255,255,0.1)"}}>
         <div style={{fontSize:15,fontWeight:800,marginBottom:6}}>Welche Flugnummer?</div>
         <div style={{fontSize:12,color:"rgba(232,244,253,0.5)",marginBottom:14}}>
-          "{item.file.name}" enthält keinen lesbaren Zeitstempel — automatische Zuordnung per Datum nicht möglich. Bitte Flugnummer eingeben.
+          {item.date
+            ? <>"{item.file.name}" (Datum {item.date}) passt zu keinem vorhandenen Flug. Flugnummer eingeben oder direkt neu anlegen.</>
+            : <>"{item.file.name}" enthält keinen lesbaren Zeitstempel — automatische Zuordnung per Datum nicht möglich. Bitte Flugnummer eingeben, oder direkt neu anlegen.</>}
         </div>
         <input value={nr} onChange={e=>setNr(e.target.value)} placeholder="z.B. 1013" inputMode="numeric" autoFocus
           style={{width:"100%",boxSizing:"border-box",background:"rgba(255,255,255,0.07)",border:"1px solid rgba(255,255,255,0.12)",borderRadius:10,padding:"10px 13px",color:"#e8f4fd",fontSize:16,marginBottom:8}} />
@@ -6616,12 +6625,16 @@ function GpxManualMatchResolver({ item, flights, onAssign, onSkip }) {
             {match ? `✓ ${match.name}${match.site?" · "+match.site:""}` : "Kein Flug mit dieser Nummer gefunden."}
           </div>
         )}
-        <div style={{display:"flex",gap:10}}>
+        <div style={{display:"flex",gap:10,marginBottom:10}}>
           <button onClick={onSkip}
             style={{flex:1,background:"rgba(255,255,255,0.08)",border:"1px solid rgba(255,255,255,0.12)",borderRadius:10,padding:"10px",color:"#e8f4fd",fontSize:14,cursor:"pointer"}}>Überspringen</button>
           <button onClick={()=>match && onAssign(match)} disabled={!match}
             style={{flex:1,background:match?"rgba(34,197,94,0.2)":"rgba(255,255,255,0.05)",border:`1px solid ${match?"rgba(34,197,94,0.4)":"rgba(255,255,255,0.1)"}`,borderRadius:10,padding:"10px",color:match?"#4ade80":"rgba(232,244,253,0.3)",fontSize:14,fontWeight:700,cursor:match?"pointer":"default"}}>Zuordnen</button>
         </div>
+        <button onClick={onCreateNew}
+          style={{width:"100%",background:"rgba(74,222,128,0.12)",border:"1px solid rgba(74,222,128,0.3)",borderRadius:10,padding:"10px",color:"#4ade80",fontSize:13,fontWeight:700,cursor:"pointer"}}>
+          ➕ Neuen Flug mit dieser GPX anlegen
+        </button>
       </div>
     </div>
   );
@@ -6776,7 +6789,11 @@ function FlugbuchApp() {
   const [importingGpx, setImportingGpx] = useState(false);
   const [gpxResult, setGpxResult] = useState(null);
   const [pendingGpxAmbiguous, setPendingGpxAmbiguous] = useState([]); // [{file, date, points, name, candidates}]
-  const [pendingGpxManual, setPendingGpxManual] = useState([]); // [{file, points}] — no timestamp found, needs a flight number
+  // [{file, points, name, date?}] — entweder kein lesbarer Zeitstempel
+  // (date fehlt) oder ein Zeitstempel ohne passenden Flug an diesem Datum
+  // (date gesetzt); GpxManualMatchResolver bietet in beiden Fällen
+  // manuelle Zuordnung oder direktes Neuanlegen an.
+  const [pendingGpxManual, setPendingGpxManual] = useState([]);
   const [gpxDragOver, setGpxDragOver] = useState(false);
   const gpxFileRef = useRef(null);
   const [editData, setEditData] = useState({});
@@ -8141,7 +8158,11 @@ function FlugbuchApp() {
       } else if (candidates.length > 1) {
         dateAmbiguous.push({ file, date: dateStr, points, name, candidates });
       } else {
-        noMatch.push(file.name + ` (${dateStr}, kein Flug an diesem Datum)`);
+        // Kein Flug an diesem Datum — früher hier einfach verworfen
+        // (nur in der Sammelmeldung erwähnt). Jetzt wie der "kein
+        // Zeitstempel"-Fall über GpxManualMatchResolver lösbar: manuell
+        // einem Flug zuordnen oder direkt einen neuen damit anlegen.
+        pendingManual.push({ file, points, name, date: dateStr });
       }
     }
     if (dateAmbiguous.length) setPendingGpxAmbiguous(dateAmbiguous);
@@ -8619,6 +8640,25 @@ function FlugbuchApp() {
           onAssign={async (chosen) => {
             const item = pendingGpxManual[0];
             await attachGpxToFlight(chosen, item.points, item.name);
+            setPendingGpxManual(q=>q.slice(1));
+          }}
+          onCreateNew={async () => {
+            const item = pendingGpxManual[0];
+            // Gleiches Muster wie confirmAddFlight (➕ Neuer Flug): erst
+            // den leeren Flug anlegen, dann — falls die GPX ein Datum
+            // hatte — dessen eigenes Datum übernehmen (sonst bliebe
+            // addNewFlight bei "heute" stehen), erst danach die Route
+            // per attachGpxToFlight anhängen.
+            let newFlight = await addNewFlight();
+            if (item.date) {
+              const parts = item.date.split(".");
+              if (parts.length === 3) {
+                newFlight = { ...newFlight, date: item.date, rawDate: item.date, year: parts[2], month: parts[1] };
+                await saveFlight(newFlight);
+                setFlights(prev => prev.map(f => f.id === newFlight.id ? newFlight : f));
+              }
+            }
+            await attachGpxToFlight(newFlight, item.points, item.name);
             setPendingGpxManual(q=>q.slice(1));
           }}
         />
